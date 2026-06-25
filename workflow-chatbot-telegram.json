@@ -1,0 +1,387 @@
+{
+  "name": "workflow-chatbot-telegram",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "id": "5be08e82-f783-4764-944c-84626aa2c98f",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -992,
+        128
+      ],
+      "webhookId": "telegram-clima-webhook",
+      "credentials": {
+        "telegramApi": {
+          "id": "t0EdJnlbzTfMlN12",
+          "name": "Lucas"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "set-queue-raw",
+              "name": "queue",
+              "type": "string",
+              "value": "={{ $json.message.text }}"
+            },
+            {
+              "id": "set-chat-id",
+              "name": "chat_id",
+              "type": "string",
+              "value": "={{ $json.message.chat.id }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "dc33f1a7-72a4-488c-b64a-b4b33424a610",
+      "name": "Capturar Mensagem (queue)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -768,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normaliza o texto recebido do usuário:\n// - remove espaços extras nas pontas e duplicados\n// - remove acentuação\n// - mantém vírgulas para o formato Cidade,UF,BR\n\nfunction removerAcentos(texto) {\n  return texto\n    .normalize('NFD')\n    .replace(/[\\u0300-\\u036f]/g, '');\n}\n\nlet texto = $json.queue || '';\n\ntexto = texto.trim();\ntexto = texto.replace(/\\s+/g, ' ');\ntexto = removerAcentos(texto);\n\n// Garante separador correto: \"Cidade, UF, BR\" -> \"Cidade,UF,BR\"\ntexto = texto.split(',').map(parte => parte.trim()).join(',');\n\nreturn {\n  ...$json,\n  queue: texto\n};"
+      },
+      "id": "850d39c7-9316-4f09-863b-e76fbde49f27",
+      "name": "Normalizar Texto",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -544,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.openweathermap.org/data/2.5/weather",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $json.queue }}"
+            },
+            {
+              "name": "units",
+              "value": "metric"
+            },
+            {
+              "name": "lang",
+              "value": "pt_br"
+            },
+            {
+              "name": "appid",
+              "value": "={{ $env.OPENWEATHER_API_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "67a06025-934e-4c89-b32e-318f7ebaf76d",
+      "name": "Consultar OpenWeather",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -320,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-status-200",
+              "leftValue": "={{ $json.statusCode }}",
+              "rightValue": 200,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "cond-has-main",
+              "leftValue": "={{ $json.body.main !== undefined && $json.body.main.temp !== undefined }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f81d5199-2a3b-444c-a611-1d3ab28d5f04",
+      "name": "Resposta Valida?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -112,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extrai cidade e temperatura e monta a mensagem final (determinística / fallback)\nconst body = $json.body;\nconst cidade = body.name;\nconst temperatura = Math.round(body.main.temp);\n\nconst mensagem = `🌤️ A temperatura em ${cidade} é de ${temperatura}°C.`;\n\nreturn {\n  cidade,\n  temperatura,\n  message: mensagem,\n  ok: true\n};"
+      },
+      "id": "1704aaef-f8a8-4656-a13b-41f99dc0b74a",
+      "name": "Montar Mensagem (Fallback Determinístico)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        128,
+        32
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Usa a resposta do Gemini se ela existir e for válida (JSON com campo \"message\" e \"ok\":true).\n// Caso contrário, mantém a mensagem determinística gerada anteriormente (fallback obrigatório).\n\nconst fallback = $('Montar Mensagem (Fallback Determinístico)').first().json;\n\nlet geminiOutput = null;\ntry {\n  const geminiNode = $('Gemini - Melhorar Mensagem (Opcional)');\n  const geminiItem = geminiNode.first();\n  if (geminiItem && geminiItem.json && geminiItem.json.statusCode === 200) {\n    const rawText = geminiItem.json.body.candidates[0].content.parts[0].text;\n    const parsed = JSON.parse(rawText);\n    if (parsed && parsed.ok === true && parsed.message) {\n      geminiOutput = parsed;\n    }\n  }\n} catch (e) {\n  geminiOutput = null;\n}\n\nif (geminiOutput) {\n  return {\n    ...fallback,\n    message: geminiOutput.message,\n    source: 'gemini'\n  };\n}\n\nreturn {\n  ...fallback,\n  source: 'fallback'\n};"
+      },
+      "id": "5057df15-368d-42f5-bf40-c83ef2830f40",
+      "name": "Selecionar Mensagem Final",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        336,
+        32
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Capturar Mensagem (queue)').first().json.chat_id }}",
+        "text": "={{ $json.message }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "124adf79-31de-4461-bdfc-d5894ae5a872",
+      "name": "Telegram - Enviar Sucesso",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        560,
+        32
+      ],
+      "webhookId": "7bb4a63a-de8b-48b1-a479-18ad9edb4276",
+      "credentials": {
+        "telegramApi": {
+          "id": "t0EdJnlbzTfMlN12",
+          "name": "Lucas"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "set-error-message",
+              "name": "message",
+              "type": "string",
+              "value": "❌ Cidade não encontrada. Use o formato Cidade,UF,BR (ex.: São Paulo,SP,BR)."
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "1e3386de-c494-478d-95bf-a0b2c118e32d",
+      "name": "Montar Mensagem de Erro",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        128,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Capturar Mensagem (queue)').first().json.chat_id }}",
+        "text": "={{ $json.message }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "8dc7136d-6559-4a88-ba3c-2256c2008a26",
+      "name": "Telegram - Enviar Erro",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        336,
+        256
+      ],
+      "webhookId": "18b95e08-7b90-42d4-b695-f5167efcda9d",
+      "credentials": {
+        "telegramApi": {
+          "id": "t0EdJnlbzTfMlN12",
+          "name": "Lucas"
+        }
+      }
+    }
+  ],
+  "pinData": {
+    "Telegram Trigger": [
+      {
+        "json": {
+          "update_id": 962100006,
+          "message": {
+            "message_id": 3,
+            "from": {
+              "id": 5493708910,
+              "is_bot": false,
+              "first_name": "Lucas",
+              "language_code": "pt-br"
+            },
+            "chat": {
+              "id": 5493708910,
+              "first_name": "Lucas",
+              "type": "private"
+            },
+            "date": 1782355083,
+            "text": "Ola"
+          }
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Capturar Mensagem (queue)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Capturar Mensagem (queue)": {
+      "main": [
+        [
+          {
+            "node": "Normalizar Texto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalizar Texto": {
+      "main": [
+        [
+          {
+            "node": "Consultar OpenWeather",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consultar OpenWeather": {
+      "main": [
+        [
+          {
+            "node": "Resposta Valida?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resposta Valida?": {
+      "main": [
+        [
+          {
+            "node": "Montar Mensagem (Fallback Determinístico)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Montar Mensagem de Erro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar Mensagem (Fallback Determinístico)": {
+      "main": [
+        [
+          {
+            "node": "Selecionar Mensagem Final",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Selecionar Mensagem Final": {
+      "main": [
+        [
+          {
+            "node": "Telegram - Enviar Sucesso",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar Mensagem de Erro": {
+      "main": [
+        [
+          {
+            "node": "Telegram - Enviar Erro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "40058287-5a1d-4d15-8754-799d55183b02",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "33738330930e3881dd5571eca013f36ddf8aab20e4ea5c1f2ebaf4a2b4668ac6"
+  },
+  "id": "zdbgY4CSLrvp1d5M",
+  "tags": []
+}
